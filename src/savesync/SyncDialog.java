@@ -271,7 +271,9 @@ public class SyncDialog extends BaseDialog{
 
                 if(r.needsRestart){
                     Core.app.post(() -> Vars.ui.showConfirm("Restart to finish",
-                        "Research and campaign progress were updated. Mindustry has to restart to use them.\n\n"
+                        "Captured sectors, core resources and research have downloaded but are NOT applied yet.\n\n"
+                        + "Mindustry has to restart to load them. The running game holds its own campaign\n"
+                        + "state in memory and would write that back over them otherwise.\n\n"
                         + "Restart now?",
                         () -> Core.app.exit()));
                 }
@@ -372,7 +374,9 @@ public class SyncDialog extends BaseDialog{
 
                 if(r.needsRestart){
                     Core.app.post(() -> Vars.ui.showConfirm("Restart to finish",
-                        "Research and campaign progress were rolled back. Mindustry has to restart to use them.\n\n"
+                        "The earlier campaign state has downloaded but is NOT applied yet.\n\n"
+                        + "Mindustry has to restart to load it. The running game holds its own campaign\n"
+                        + "state in memory and would write that back over it otherwise.\n\n"
                         + "Restart now?",
                         () -> Core.app.exit()));
                 }

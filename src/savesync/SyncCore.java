@@ -7,6 +7,7 @@ import arc.util.*;
 import arc.util.serialization.*;
 import mindustry.*;
 import mindustry.core.*;
+import mindustry.game.*;
 import mindustry.mod.Mods.*;
 
 import java.io.*;
@@ -19,6 +20,9 @@ import java.util.TimeZone;
 
 /** Push and pull, both built on the idea that the repository tree is the manifest. */
 public class SyncCore{
+    /** Where a downloaded settings.bin waits until the next launch can apply it safely. */
+    public static final String stagedSettings = "savesync-staged-settings.bin";
+
     /** How many pre-pull backups to keep around. */
     private static final int keepBackups = 5;
 
@@ -348,19 +352,21 @@ public class SyncCore{
 
         for(String path : write){
             byte[] data = api.blob(remote.files.get(path));
+            result.downloaded++;
 
             if(path.equals("settings.bin")){
-                applySettings(data);
-            }else{
-                Fi target = Config.dir().child(path);
-                target.parent().mkdirs();
-                target.writeBytes(data, false);
+                //staged, not applied. The running game keeps campaign state - captured sectors, core
+                //resources, campaign time - in memory, and writes it back to settings.bin as it runs.
+                //Replacing the file now would just be overwritten by that stale state. It is applied
+                //at the next launch instead, before the game has read any of it.
+                Config.dir().child(stagedSettings).writeBytes(data, false);
+                continue;
             }
 
-            //hash what actually ended up on disk, whatever route it took to get there
-            Fi written = Config.dir().child(path);
-            config.cache.put(path, written.length() + ":" + written.lastModified() + ":" + SyncFiles.blobSha(written.readBytes()));
-            result.downloaded++;
+            Fi target = Config.dir().child(path);
+            target.parent().mkdirs();
+            target.writeBytes(data, false);
+            config.cache.put(path, target.length() + ":" + target.lastModified() + ":" + SyncFiles.blobSha(data));
         }
 
         for(String path : remove){
@@ -369,9 +375,8 @@ public class SyncCore{
             result.deleted++;
         }
 
-        //settings are already reloaded in memory; the restart is only so the tech tree screen and
-        //other cached unlock state rebuild from them
-        if(result.settingsChanged) result.needsRestart = !live;
+        //campaign state is staged, so it only takes effect once the game restarts
+        result.needsRestart = result.settingsChanged;
 
         //refreshing the slot list makes pulled saves appear without a restart
         try{
@@ -391,21 +396,36 @@ public class SyncCore{
     // ---------------------------------------------------------------- helpers
 
     /**
-     * Replaces this device's settings with the incoming file exactly - research included.
+     * Applies a settings file left by an earlier download. Called from the mod constructor, which is
+     * the last moment before the game reads any of this: Planet loads each sector's capture state and
+     * stored resources during content init, which happens after mods are constructed.
      *
-     * The clear() matters: Arc's loadValues merges into the existing map rather than replacing it,
-     * so without clearing first this device would keep stale keys the uploading device no longer
-     * has, and the result would be a blend of two devices instead of a copy of one.
+     * The clear() matters. Arc's loadValues merges into the existing map rather than replacing it, so
+     * without clearing first this device would keep stale keys the uploading device no longer has,
+     * and the result would be a blend of two devices instead of a copy of one.
      *
-     * Reloading through Core.settings also brings the running game's in-memory copy in line with the
-     * file, so nothing stale is flushed back over it when the game exits.
+     * Universe is rebuilt because it reads campaign time and turn in Vars.init(), before mods load,
+     * so its copy is from the old settings by the time we get here.
      */
-    private void applySettings(byte[] data) throws IOException{
-        Fi target = Config.dir().child("settings.bin");
-        target.writeBytes(data, false);
+    public static void applyStagedSettings(){
+        Fi staged = Config.dir().child(stagedSettings);
+        if(!staged.exists()) return;
 
-        Core.settings.clear();
-        Core.settings.loadValues(target);
+        try{
+            Fi target = Config.dir().child("settings.bin");
+            target.writeBytes(staged.readBytes(), false);
+
+            Core.settings.clear();
+            Core.settings.loadValues(target);
+
+            Vars.universe = new Universe();
+
+            Log.info("[savesync] applied campaign progress from the last download");
+        }catch(Throwable t){
+            Log.err("[savesync] could not apply the staged settings", t);
+        }finally{
+            staged.delete();
+        }
     }
 
     private String createBlob(byte[] data) throws IOException{

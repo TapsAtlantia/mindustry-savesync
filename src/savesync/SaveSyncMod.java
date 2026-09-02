@@ -33,6 +33,15 @@ public class SaveSyncMod extends Mod{
         }
 
         config = loaded;
+
+        //A download only stages campaign state; this is where it lands. It has to happen here, in the
+        //constructor, because Planet reads every sector's capture state and stored resources during
+        //content init - which runs after mods are constructed, but before anything else touches it.
+        try{
+            SyncCore.applyStagedSettings();
+        }catch(Throwable t){
+            Log.err("[savesync] could not apply staged campaign progress", t);
+        }
     }
 
     @Override
