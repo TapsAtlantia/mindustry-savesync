@@ -183,19 +183,19 @@ public class SyncDialog extends BaseDialog{
         ask.cont.pane(t -> t.labelWrap(
             "The repository has " + s.remoteOnly + " save file(s) that are not on this device, "
             + "almost certainly from another one.\n\n"
-            + "MERGE keeps them, and adds this device's " + (s.differing + s.localOnly)
-            + " file(s) alongside. Nothing is lost.\n\n"
-            + "MIRROR makes the repository match this device exactly, removing those "
-            + s.remoteOnly + " file(s). They stay in the history, but every other device would drop "
-            + "them on its next download.")
+            + "REPLACE ALL makes every device match this one. Those " + s.remoteOnly
+            + " file(s) are removed, and this device's state becomes the current one everywhere. "
+            + "They stay in the history if you ever want them back.\n\n"
+            + "KEEP BOTH uploads this device's " + (s.differing + s.localOnly)
+            + " file(s) but leaves the others in place.")
             .width(470f)).grow();
 
         ask.buttons.button("Cancel", ask::hide).width(120f);
-        ask.buttons.button("Merge", () -> {
+        ask.buttons.button("Keep both", () -> {
             ask.hide();
             doUpload(false, false);
         }).width(150f);
-        ask.buttons.button("Mirror", () -> {
+        ask.buttons.button("Replace all", () -> {
             ask.hide();
             doUpload(false, true);
         }).width(150f);
@@ -347,8 +347,8 @@ public class SyncDialog extends BaseDialog{
 
         Vars.ui.showConfirm("Go back to this sync?",
             commit.when + "\n" + commit.summary + "\n\n"
-            + "This device's saves and research are rolled back to that point. The current files are\n"
-            + "copied to savesync-backup first.\n\n"
+            + "This device is rolled back to that point - saves and research both. The current files\n"
+            + "are copied to savesync-backup first.\n\n"
             + "Nothing in the repository changes - it keeps the newer state, and uploading afterwards\n"
             + "will ask before replacing it.",
             () -> restore(commit));

@@ -344,17 +344,22 @@ public class SyncCore{
 
         result.settingsChanged = write.contains("settings.bin");
 
-        //stop the in-memory settings flushing over the file we are about to replace
-        if(result.settingsChanged) Core.settings.setAutosave(false);
-
         backup();
 
         for(String path : write){
             byte[] data = api.blob(remote.files.get(path));
-            Fi target = Config.dir().child(path);
-            target.parent().mkdirs();
-            target.writeBytes(data, false);
-            config.cache.put(path, target.length() + ":" + target.lastModified() + ":" + SyncFiles.blobSha(data));
+
+            if(path.equals("settings.bin")){
+                applySettings(data);
+            }else{
+                Fi target = Config.dir().child(path);
+                target.parent().mkdirs();
+                target.writeBytes(data, false);
+            }
+
+            //hash what actually ended up on disk, whatever route it took to get there
+            Fi written = Config.dir().child(path);
+            config.cache.put(path, written.length() + ":" + written.lastModified() + ":" + SyncFiles.blobSha(written.readBytes()));
             result.downloaded++;
         }
 
@@ -364,15 +369,9 @@ public class SyncCore{
             result.deleted++;
         }
 
-        if(result.settingsChanged){
-            if(live){
-                Core.settings.load();
-                Core.settings.setAutosave(true);
-            }else{
-                //autosave stays off deliberately, so the stale in-memory copy cannot win on exit
-                result.needsRestart = true;
-            }
-        }
+        //settings are already reloaded in memory; the restart is only so the tech tree screen and
+        //other cached unlock state rebuild from them
+        if(result.settingsChanged) result.needsRestart = !live;
 
         //refreshing the slot list makes pulled saves appear without a restart
         try{
@@ -390,6 +389,24 @@ public class SyncCore{
     }
 
     // ---------------------------------------------------------------- helpers
+
+    /**
+     * Replaces this device's settings with the incoming file exactly - research included.
+     *
+     * The clear() matters: Arc's loadValues merges into the existing map rather than replacing it,
+     * so without clearing first this device would keep stale keys the uploading device no longer
+     * has, and the result would be a blend of two devices instead of a copy of one.
+     *
+     * Reloading through Core.settings also brings the running game's in-memory copy in line with the
+     * file, so nothing stale is flushed back over it when the game exits.
+     */
+    private void applySettings(byte[] data) throws IOException{
+        Fi target = Config.dir().child("settings.bin");
+        target.writeBytes(data, false);
+
+        Core.settings.clear();
+        Core.settings.loadValues(target);
+    }
 
     private String createBlob(byte[] data) throws IOException{
         Jval body = Jval.newObject();
