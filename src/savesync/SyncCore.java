@@ -187,6 +187,16 @@ public class SyncCore{
     // ---------------------------------------------------------------- push
 
     public Result push(boolean force) throws IOException{
+        return push(force, true);
+    }
+
+    /**
+     * @param deleteMissing whether files in the repository that this device does not have should be
+     *                      removed. False merges instead: another device's saves are left alone,
+     *                      which is what you want when two devices have simply diverged rather than
+     *                      one being behind.
+     */
+    public Result push(boolean force, boolean deleteMissing) throws IOException{
         Result result = new Result();
         Remote remote = fetchRemote();
 
@@ -217,10 +227,12 @@ public class SyncCore{
             result.uploaded++;
         }
 
-        for(ObjectMap.Entry<String, String> e : remote.files){
-            if(!SyncFiles.managed(e.key) || hashes.containsKey(e.key)) continue;
-            entries.add(treeEntry(e.key, null));
-            result.deleted++;
+        if(deleteMissing){
+            for(ObjectMap.Entry<String, String> e : remote.files){
+                if(!SyncFiles.managed(e.key) || hashes.containsKey(e.key)) continue;
+                entries.add(treeEntry(e.key, null));
+                result.deleted++;
+            }
         }
 
         //meta.json carries the mod list other devices warn against, so it has to exist even when no

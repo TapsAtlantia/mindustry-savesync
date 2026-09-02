@@ -156,13 +156,62 @@ public class SyncDialog extends BaseDialog{
     private void upload(){
         if(!guard()) return;
         busy = true;
-        status = "Uploading...";
+        status = "Checking before upload...";
+
+        Threads.daemon(() -> {
+            SyncCore.Status s = mod.core().status();
+            last = s;
+            busy = false;
+
+            if(!s.reachable){
+                setStatus("Could not reach GitHub: " + s.error);
+                return;
+            }
+
+            //if the repository holds saves this device never had, deleting them is almost never intended
+            if(s.remoteOnly > 0){
+                Core.app.post(() -> askAboutExtras(s));
+            }else{
+                doUpload(false, true);
+            }
+        });
+    }
+
+    private void askAboutExtras(SyncCore.Status s){
+        BaseDialog ask = new BaseDialog("Keep the other device's saves?");
+
+        ask.cont.pane(t -> t.labelWrap(
+            "The repository has " + s.remoteOnly + " save file(s) that are not on this device, "
+            + "almost certainly from another one.\n\n"
+            + "MERGE keeps them, and adds this device's " + (s.differing + s.localOnly)
+            + " file(s) alongside. Nothing is lost.\n\n"
+            + "MIRROR makes the repository match this device exactly, removing those "
+            + s.remoteOnly + " file(s). They stay in the history, but every other device would drop "
+            + "them on its next download.")
+            .width(470f)).grow();
+
+        ask.buttons.button("Cancel", ask::hide).width(120f);
+        ask.buttons.button("Merge", () -> {
+            ask.hide();
+            doUpload(false, false);
+        }).width(150f);
+        ask.buttons.button("Mirror", () -> {
+            ask.hide();
+            doUpload(false, true);
+        }).width(150f);
+
+        ask.show();
+    }
+
+    private void doUpload(boolean force, boolean deleteMissing){
+        busy = true;
+        status = force ? "Overwriting..." : "Uploading...";
 
         Threads.daemon(() -> {
             SyncCore.Result r;
 
             try{
-                r = mod.core().push(false);
+                r = mod.core().push(force, deleteMissing);
             }catch(Throwable t){
                 busy = false;
                 setStatus("Upload failed: " + t.getMessage());
@@ -178,30 +227,12 @@ public class SyncDialog extends BaseDialog{
 
                 Core.app.post(() -> Vars.ui.showConfirm("Overwrite the repository?",
                     "The repository holds changes from " + who + " that this device has never downloaded.\n\n"
-                    + "Uploading now replaces them with this device's version. They stay recoverable in the\n"
-                    + "repository's history, but this device will become the current state.\n\n"
-                    + "Continue?",
-                    this::forceUpload));
+                    + "Continue? The previous state stays in the repository's history either way.",
+                    () -> doUpload(true, deleteMissing)));
                 return;
             }
 
             report(r, "Uploaded");
-        });
-    }
-
-    private void forceUpload(){
-        busy = true;
-        status = "Uploading...";
-
-        Threads.daemon(() -> {
-            try{
-                SyncCore.Result r = mod.core().push(true);
-                busy = false;
-                report(r, "Uploaded");
-            }catch(Throwable t){
-                busy = false;
-                setStatus("Upload failed: " + t.getMessage());
-            }
         });
     }
 
