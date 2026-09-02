@@ -21,7 +21,8 @@ public class Config{
     /** Never push automatically. */
     public static final String pushManual = "manual";
 
-    public String token = "", owner = "", repo = "", branch = "main", device = "";
+    //pre-filled so a new device only needs the token pasted in; both stay editable
+    public String token = "", owner = "TapsAtlantia", repo = "mindustry-saves", branch = "main", device = "";
     public boolean pullOnLaunch = true;
     public String pushMode = pushAutosave;
     public int debounceMinutes = 5;
@@ -58,10 +59,11 @@ public class Config{
             Fi f = file();
             if(f.exists()){
                 Jval j = Jval.read(f.readString("UTF-8"));
-                c.token = j.getString("token", "");
-                c.owner = j.getString("owner", "");
-                c.repo = j.getString("repo", "");
-                c.branch = j.getString("branch", "main");
+                //fall back to the field defaults, so a config missing a key keeps the built-in value
+                c.token = j.getString("token", c.token);
+                c.owner = j.getString("owner", c.owner);
+                c.repo = j.getString("repo", c.repo);
+                c.branch = j.getString("branch", c.branch);
                 c.device = j.getString("device", "");
                 c.pullOnLaunch = j.getBool("pullOnLaunch", true);
                 c.pushMode = j.getString("pushMode", pushAutosave);
