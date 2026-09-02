@@ -3,6 +3,7 @@ package savesync;
 import arc.*;
 import arc.graphics.*;
 import arc.scene.ui.layout.*;
+import arc.struct.*;
 import arc.util.*;
 import mindustry.*;
 import mindustry.ui.dialogs.*;
@@ -51,6 +52,9 @@ public class SyncDialog extends BaseDialog{
 
             t.button("Upload    (this device  ->  repository)", this::upload).width(460f).row();
             t.button("Download  (repository  ->  this device)", this::download).width(460f).row();
+
+            t.add("").row();
+            t.button("Earlier syncs (go back to an older save)", this::history).width(460f).row();
 
             t.add("").row();
             t.add("Setup").color(Color.lightGray).left().row();
@@ -227,6 +231,107 @@ public class SyncDialog extends BaseDialog{
             }catch(Throwable t){
                 busy = false;
                 setStatus("Download failed: " + t.getMessage());
+            }
+        });
+    }
+
+    // ---------------------------------------------------------------- history
+
+    private void history(){
+        if(!guard()) return;
+        busy = true;
+        status = "Loading earlier syncs...";
+
+        Threads.daemon(() -> {
+            try{
+                Seq<SyncCore.Commit> commits = mod.core().history(10);
+                busy = false;
+                setStatus("");
+                Core.app.post(() -> showHistory(commits));
+            }catch(Throwable t){
+                busy = false;
+                setStatus("Could not load history: " + t.getMessage());
+            }
+        });
+    }
+
+    private void showHistory(Seq<SyncCore.Commit> commits){
+        BaseDialog list = new BaseDialog("Earlier syncs");
+        list.addCloseButton();
+
+        list.cont.pane(t -> {
+            t.defaults().pad(6f);
+
+            if(commits.isEmpty()){
+                t.add("Nothing has been synced yet.").row();
+                return;
+            }
+
+            t.add("Newest first. Restoring only changes this device.")
+                .color(Color.lightGray).width(500f).wrap().left().row();
+
+            for(SyncCore.Commit commit : commits){
+                boolean current = commit.sha.equals(config.lastCommit);
+
+                t.table(row -> {
+                    row.left();
+                    row.labelWrap(commit.when + "\n" + commit.summary).width(370f).left();
+
+                    if(current){
+                        row.add("on this\ndevice").color(Color.lightGray).width(120f);
+                    }else{
+                        row.button("Restore", () -> {
+                            list.hide();
+                            confirmRestore(commit);
+                        }).width(120f);
+                    }
+                }).width(510f).left().row();
+            }
+        }).grow();
+
+        list.show();
+    }
+
+    private void confirmRestore(SyncCore.Commit commit){
+        if(Vars.state != null && !Vars.state.isMenu()){
+            Vars.ui.showInfo("Leave the current game first, so a save in progress is not replaced underneath you.");
+            return;
+        }
+
+        Vars.ui.showConfirm("Go back to this sync?",
+            commit.when + "\n" + commit.summary + "\n\n"
+            + "This device's saves and research are rolled back to that point. The current files are\n"
+            + "copied to savesync-backup first.\n\n"
+            + "Nothing in the repository changes - it keeps the newer state, and uploading afterwards\n"
+            + "will ask before replacing it.",
+            () -> restore(commit));
+    }
+
+    private void restore(SyncCore.Commit commit){
+        busy = true;
+        status = "Restoring...";
+
+        Threads.daemon(() -> {
+            try{
+                SyncCore.Result r = mod.core().pull(commit.sha, false);
+                busy = false;
+
+                if(!r.changed()){
+                    setStatus("This device already matches that sync.");
+                    return;
+                }
+
+                report(r, "Restored");
+
+                if(r.needsRestart){
+                    Core.app.post(() -> Vars.ui.showConfirm("Restart to finish",
+                        "Research and campaign progress were rolled back. Mindustry has to restart to use them.\n\n"
+                        + "Restart now?",
+                        () -> Core.app.exit()));
+                }
+            }catch(Throwable t){
+                busy = false;
+                setStatus("Restore failed: " + t.getMessage());
             }
         });
     }

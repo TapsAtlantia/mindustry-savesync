@@ -11,6 +11,11 @@ import mindustry.mod.Mods.*;
 
 import java.io.*;
 import java.nio.charset.*;
+//named explicitly rather than java.util.*, which would collide with arc.struct
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
+import java.util.TimeZone;
 
 /** Push and pull, both built on the idea that the repository tree is the manifest. */
 public class SyncCore{
@@ -106,9 +111,62 @@ public class SyncCore{
         }
     }
 
+    /** One earlier sync, as shown in the history list. */
+    public static class Commit{
+        public String sha = "", summary = "", when = "";
+    }
+
+    /** The most recent syncs, newest first, so an earlier state can be restored. */
+    public Seq<Commit> history(int limit) throws IOException{
+        Seq<Commit> out = new Seq<>();
+        Jval list = api.get("/commits?sha=" + config.branch + "&per_page=" + limit);
+
+        for(Jval entry : list.asArray()){
+            Commit commit = new Commit();
+            commit.sha = entry.getString("sha", "");
+
+            Jval inner = entry.get("commit");
+            String message = inner.get("message").asString();
+            int newline = message.indexOf('\n');
+            commit.summary = newline < 0 ? message : message.substring(0, newline);
+            commit.when = describeTime(inner.get("committer").getString("date", ""));
+
+            out.add(commit);
+        }
+
+        return out;
+    }
+
+    /** ISO timestamp -> local "yyyy-MM-dd HH:mm (3h ago)". Avoids java.time, which needs API 26. */
+    private static String describeTime(String iso){
+        try{
+            SimpleDateFormat parser = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.ROOT);
+            parser.setTimeZone(TimeZone.getTimeZone("UTC"));
+            Date date = parser.parse(iso);
+
+            String stamp = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.ROOT).format(date);
+            long ago = (System.currentTimeMillis() - date.getTime()) / 1000L;
+
+            String relative;
+            if(ago < 90) relative = "just now";
+            else if(ago < 5400) relative = (ago / 60) + " min ago";
+            else if(ago < 172800) relative = (ago / 3600) + "h ago";
+            else relative = (ago / 86400) + " days ago";
+
+            return stamp + "  (" + relative + ")";
+        }catch(Throwable t){
+            return iso;
+        }
+    }
+
     private Remote fetchRemote() throws IOException{
+        return fetchRemote("");
+    }
+
+    /** @param commit a specific commit to read, or empty for whatever the branch currently points at. */
+    private Remote fetchRemote(String commit) throws IOException{
         Remote remote = new Remote();
-        remote.commit = remoteHead();
+        remote.commit = commit.isEmpty() ? remoteHead() : commit;
         if(remote.commit.isEmpty()) return remote;
 
         remote.tree = api.get("/git/commits/" + remote.commit).get("tree").getString("sha", "");
@@ -232,8 +290,13 @@ public class SyncCore{
      *             the in-memory copy would just overwrite the new file again on exit.
      */
     public Result pull(boolean live) throws IOException{
+        return pull("", live);
+    }
+
+    /** @param commit an earlier sync to restore, or empty for the latest state. */
+    public Result pull(String commit, boolean live) throws IOException{
         Result result = new Result();
-        Remote remote = fetchRemote();
+        Remote remote = fetchRemote(commit);
 
         if(remote.commit.isEmpty()){
             result.message = "nothing stored in the repository yet";
