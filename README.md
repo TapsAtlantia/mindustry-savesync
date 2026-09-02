@@ -53,13 +53,36 @@ download tells you which of those mods are missing locally so you can install th
 
 ## Setup
 
-1. Create a private repository to hold the saves.
-2. Create a fine-grained personal access token limited to that repository, with
-   **Contents: Read and write**.
-3. In Mindustry: main menu -> **Sync** -> paste the token into *Access token*, set a *Device name*,
-   then **Save setup**.
-4. On whichever device is furthest ahead, press **Upload**. On the others, press **Download**.
+The mod ships pointing at the author's own private repository, which nobody else can reach. If
+you are setting this up for yourself, you need three things of your own.
 
-Install on another device with Mods -> Import -> GitHub -> `TapsAtlantia/mindustry-savesync`.
+1. **Your own private repository** to hold the saves. Any name; `mindustry-saves` is fine.
+2. **Your own fine-grained access token**, limited to that one repository, with
+   **Contents: Read and write**. Nothing else.
+3. In Mindustry: main menu -> **Sync** -> under *Setup*, set:
+   - **GitHub user** - your GitHub username
+   - **Repository** - the repository you just made
+   - **Access token** - the token
+   - **Device name** - anything that tells your devices apart, e.g. `phone-1`
+
+   Then **Save setup**.
+
+4. On whichever device is furthest ahead, press **Upload**. On every other device, **Download**.
+
+Repeat steps 3 and 4 on each device, using the same repository and token but a different device
+name.
+
+### Sharing
+
+Do not point two people at the same repository unless you actually want one shared save. Each
+sync replaces the stored state, so two people using one repository would keep overwriting each
+other. One private repository per person.
+
+Anyone holding the token can read and replace the saves in that repository, so treat it like a
+password and do not share it.
+
+If you install this without changing the user and repository fields, syncing simply fails with a
+permission error - the defaults point somewhere your token cannot reach, so there is nothing to
+break.
 
 All devices should be on the same Mindustry build; save files are version-sensitive.
