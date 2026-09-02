@@ -114,7 +114,11 @@ public class SyncCore{
             result.deleted++;
         }
 
-        if(entries.isEmpty()){
+        //meta.json carries the mod list other devices warn against, so it has to exist even when no
+        //save data changed - otherwise a first push that happens to be a no-op would never write it
+        boolean metaMissing = !remote.files.containsKey("meta.json");
+
+        if(entries.isEmpty() && !metaMissing){
             result.commit = remote.commit;
             if(!remote.commit.isEmpty()){
                 config.lastCommit = remote.commit;
