@@ -19,6 +19,7 @@ public class SyncDialog extends BaseDialog{
     private final Config config;
 
     private volatile boolean busy;
+    private boolean showToken;
     private String status = "";
     private SyncCore.Status last;
 
@@ -59,7 +60,7 @@ public class SyncDialog extends BaseDialog{
             t.add("").row();
             t.add("Setup").color(Color.lightGray).left().row();
 
-            field(t, "Access token", config.token, v -> config.token = v.trim());
+            secretField(t, "Access token", config.token, v -> config.token = v.trim());
             field(t, "Device name", config.device, v -> config.device = v.trim());
             field(t, "GitHub user", config.owner, v -> config.owner = v.trim());
             field(t, "Repository", config.repo, v -> config.repo = v.trim());
@@ -75,6 +76,21 @@ public class SyncDialog extends BaseDialog{
         t.table(row -> {
             row.add(label + ": ").width(150f).left();
             row.field(value, setter).width(300f);
+        }).left().row();
+    }
+
+    /** Same, but masked - this screen gets screenshotted and the token should not be readable. */
+    private void secretField(Table t, String label, String value, arc.func.Cons<String> setter){
+        t.table(row -> {
+            row.add(label + ": ").width(150f).left();
+            row.field(value, setter).width(240f).with(f -> {
+                f.setPasswordCharacter('*');
+                f.setPasswordMode(!showToken);
+            });
+            row.button(showToken ? "hide" : "show", () -> {
+                showToken = !showToken;
+                rebuild();
+            }).width(56f);
         }).left().row();
     }
 
