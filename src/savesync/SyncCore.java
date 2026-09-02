@@ -41,8 +41,59 @@ public class SyncCore{
         final ObjectMap<String, String> files = new ObjectMap<>();
     }
 
+    /** A read-only comparison of this device against the repository. Changes nothing. */
+    public static class Status{
+        public boolean reachable, empty, neverSynced, remoteMoved;
+        public String commit = "", device = "", error = "";
+        public int differing, localOnly, remoteOnly;
+
+        public boolean inSync(){
+            return differing + localOnly + remoteOnly == 0;
+        }
+    }
+
     public void setTimeout(int ms){
         api.timeout = ms;
+    }
+
+    /** Works out what differs in each direction, so the player can choose which way to sync. */
+    public Status status(){
+        Status s = new Status();
+
+        try{
+            Remote remote = fetchRemote();
+            s.reachable = true;
+            s.commit = remote.commit;
+            s.empty = remote.commit.isEmpty();
+            s.neverSynced = config.lastCommit.isEmpty();
+            s.remoteMoved = !s.empty && !remote.commit.equals(config.lastCommit);
+            if(!s.empty) s.device = remoteDevice(remote);
+
+            ObjectMap<String, Fi> local = SyncFiles.local();
+            ObjectMap<String, String> hashes = new ObjectMap<>();
+            for(ObjectMap.Entry<String, Fi> e : local){
+                hashes.put(e.key, SyncFiles.hash(config, e.key, e.value));
+            }
+            config.saveCache();
+
+            for(ObjectMap.Entry<String, String> e : hashes){
+                String remoteSha = remote.files.get(e.key);
+                if(remoteSha == null){
+                    s.localOnly++;
+                }else if(!remoteSha.equals(e.value)){
+                    s.differing++;
+                }
+            }
+
+            for(ObjectMap.Entry<String, String> e : remote.files){
+                if(!SyncFiles.managed(e.key)) continue;
+                if(!hashes.containsKey(e.key)) s.remoteOnly++;
+            }
+        }catch(Throwable t){
+            s.error = t.getMessage() == null ? t.toString() : t.getMessage();
+        }
+
+        return s;
     }
 
     /** Cheap check used at launch: has anything been pushed since this device last synced? */

@@ -12,43 +12,53 @@ with "All files access" granted. There is no fix without root.
 A mod runs inside the game, so it reaches that directory natively. That is the whole reason this
 exists.
 
+## Nothing happens on its own
+
+There is a **Sync** button on the main menu. It opens a dialog with three actions:
+
+- **Check what differs** - compares this device against the repository and changes nothing.
+- **Upload** - this device's version wins.
+- **Download** - the repository's version wins.
+
+The direction is always an explicit choice. Devices can sit at very different points in a
+campaign, and any automatic rule would eventually guess wrong and overwrite whichever one was
+further ahead.
+
+Two guards back this up. Uploading from a device that never downloaded someone else's changes
+stops and asks first. Downloading over local files that differ also asks, and copies the current
+set to `savesync-backup/<timestamp>/` before replacing anything.
+
 ## What it syncs
 
 `settings.bin` (research and campaign progress), `saves/*.msav`, `schematics/`, `maps/`.
 
 Not synced: mods, the asset cache, map previews, logs, and `*-backup.msav` files, which the game
-regenerates. Mods are deliberately left out - see below.
+regenerates.
 
 ## How it works
 
 Each sync is an ordinary git commit made through the GitHub API, so every past state stays
 recoverable. Files are hashed the way git hashes blobs, which means the repository tree doubles as
-the remote manifest and only changed files move.
+the remote manifest and only changed files move. A local cache keyed on size and modification time
+keeps repeat checks from re-reading megabytes of saves.
 
 Conflicts are handled by git itself: the ref update is a non-fast-forward check, so a device that
-is behind gets refused rather than quietly overwriting another device's progress.
-
-Before any pull overwrites local files, the current set is copied to `savesync-backup/<timestamp>/`.
-
-## Performance
-
-The only work done on the game thread is setting a flag when a save is written. Hashing and network
-calls run on a background daemon thread, pushes are debounced, and files are re-hashed only when
-their size or modification time has changed.
+is behind is refused rather than quietly overwriting another device's progress.
 
 ## Mods are not synced
 
 Mindustry saves record the mods they were made with, so a save may refuse to load on a device that
-lacks them. Rather than move hundreds of megabytes around, each push records the mod list, and a
-pull tells you which of those mods are missing locally so you can install them yourself.
+lacks them. Rather than move hundreds of megabytes around, each upload records the mod list, and a
+download tells you which of those mods are missing locally so you can install them yourself.
 
 ## Setup
 
 1. Create a private repository to hold the saves.
 2. Create a fine-grained personal access token limited to that repository, with
    **Contents: Read and write**.
-3. In Mindustry: Settings -> SaveSync -> fill in the user, repository and token, then Save.
-4. On the first device, press **Push now**. On the others, **Pull now**.
+3. In Mindustry: main menu -> **Sync** -> paste the token into *Access token*, set a *Device name*,
+   then **Save setup**.
+4. On whichever device is furthest ahead, press **Upload**. On the others, press **Download**.
 
 Install on another device with Mods -> Import -> GitHub -> `TapsAtlantia/mindustry-savesync`.
 

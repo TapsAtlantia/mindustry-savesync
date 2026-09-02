@@ -14,18 +14,8 @@ import arc.util.serialization.*;
  * copied onto every other device, including the access token.
  */
 public class Config{
-    /** Push automatically after every autosave. */
-    public static final String pushAutosave = "autosave";
-    /** Push only when quitting the game. */
-    public static final String pushQuit = "quit";
-    /** Never push automatically. */
-    public static final String pushManual = "manual";
-
     //pre-filled so a new device only needs the token pasted in; both stay editable
     public String token = "", owner = "TapsAtlantia", repo = "mindustry-saves", branch = "main", device = "";
-    public boolean pullOnLaunch = true;
-    public String pushMode = pushAutosave;
-    public int debounceMinutes = 5;
     /** Commit this device last synced to; used to tell "behind" from "ahead". */
     public String lastCommit = "";
 
@@ -65,9 +55,6 @@ public class Config{
                 c.repo = j.getString("repo", c.repo);
                 c.branch = j.getString("branch", c.branch);
                 c.device = j.getString("device", "");
-                c.pullOnLaunch = j.getBool("pullOnLaunch", true);
-                c.pushMode = j.getString("pushMode", pushAutosave);
-                c.debounceMinutes = j.getInt("debounceMinutes", 5);
                 c.lastCommit = j.getString("lastCommit", "");
             }
         }catch(Throwable t){
@@ -100,9 +87,6 @@ public class Config{
             j.put("repo", repo);
             j.put("branch", branch);
             j.put("device", device);
-            j.put("pullOnLaunch", pullOnLaunch);
-            j.put("pushMode", pushMode);
-            j.put("debounceMinutes", debounceMinutes);
             j.put("lastCommit", lastCommit);
             file().writeString(j.toString(Jval.Jformat.formatted), false, "UTF-8");
         }catch(Throwable t){

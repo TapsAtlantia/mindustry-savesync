@@ -1,18 +1,25 @@
 package savesync;
 
 import arc.*;
+import arc.graphics.*;
 import arc.scene.ui.layout.*;
 import arc.util.*;
 import mindustry.*;
 import mindustry.ui.dialogs.*;
 
-/** Settings and manual controls for the sync. */
+/**
+ * The whole interface: a status line, two explicit direction buttons, and the setup fields.
+ *
+ * There is deliberately no "just sync it" action. Upload and Download are separate choices because
+ * only the player knows which device is actually further ahead.
+ */
 public class SyncDialog extends BaseDialog{
-    private static final int uiTimeout = 30000;
-
     private final SaveSyncMod mod;
     private final Config config;
+
+    private volatile boolean busy;
     private String status = "";
+    private SyncCore.Status last;
 
     public SyncDialog(SaveSyncMod mod){
         super("SaveSync");
@@ -20,7 +27,10 @@ public class SyncDialog extends BaseDialog{
         this.config = mod.config;
 
         addCloseButton();
-        shown(this::rebuild);
+        shown(() -> {
+            rebuild();
+            if(config.configured()) check();
+        });
     }
 
     private void rebuild(){
@@ -28,103 +38,54 @@ public class SyncDialog extends BaseDialog{
         cont.pane(t -> {
             t.defaults().pad(4f);
 
-            t.add("Where saves are stored").color(arc.graphics.Color.lightGray).left().row();
+            t.labelWrap(() -> status.isEmpty() ? "Press Check to compare this device with the repository." : status)
+                .width(460f).left().row();
+
+            t.add("").row();
+
+            t.button("Check what differs", this::check).width(460f).row();
+
+            t.add("").row();
+            t.add("Choose a direction - whichever device is further ahead should upload.")
+                .color(Color.lightGray).width(460f).wrap().left().row();
+
+            t.button("Upload    (this device  ->  repository)", this::upload).width(460f).row();
+            t.button("Download  (repository  ->  this device)", this::download).width(460f).row();
+
+            t.add("").row();
+            t.add("Setup").color(Color.lightGray).left().row();
+
+            field(t, "Access token", config.token, v -> config.token = v.trim());
+            field(t, "Device name", config.device, v -> config.device = v.trim());
             field(t, "GitHub user", config.owner, v -> config.owner = v.trim());
             field(t, "Repository", config.repo, v -> config.repo = v.trim());
-            field(t, "Branch", config.branch, v -> config.branch = v.trim().isEmpty() ? "main" : v.trim());
-            field(t, "Access token", config.token, v -> config.token = v.trim());
 
-            t.add("").row();
-            t.add("This device").color(arc.graphics.Color.lightGray).left().row();
-            field(t, "Device name", config.device, v -> config.device = v.trim());
-
-            t.add("").row();
-            t.check("Sync on launch", config.pullOnLaunch, v -> config.pullOnLaunch = v).left().row();
-
-            t.table(b -> {
-                b.add("Push automatically: ").left();
-                b.button(pushModeLabel(), () -> {
-                    config.pushMode = nextPushMode();
-                    config.save();
-                    rebuild();
-                }).width(220f);
-            }).left().row();
-
-            t.table(b -> {
-                b.add("Wait between pushes: ").left();
-                b.button(config.debounceMinutes + " min", () -> {
-                    config.debounceMinutes = config.debounceMinutes >= 15 ? 1 : config.debounceMinutes + (config.debounceMinutes >= 5 ? 5 : 2);
-                    config.save();
-                    rebuild();
-                }).width(220f);
-            }).left().row();
-
-            t.add("").row();
-            t.table(b -> {
-                b.defaults().width(190f).pad(4f);
-                b.button("Save", () -> {
-                    config.save();
-                    setStatus("Settings saved.");
-                });
-                b.button("Test connection", this::test);
-            }).row();
-
-            t.table(b -> {
-                b.defaults().width(190f).pad(4f);
-                b.button("Push now", () -> push(false));
-                b.button("Pull now", this::pull);
-            }).row();
-
-            t.add("").row();
-            t.labelWrap(() -> status.isEmpty() ? defaultStatus() : status).width(460f).left().row();
-
-            t.add("").row();
-            t.button("Force push (overwrite what is stored)", () -> {
-                Vars.ui.showConfirm("Overwrite stored saves?",
-                    "This replaces everything in the repository with what is on this device.\n\n"
-                    + "Any progress another device pushed and this one has not pulled will be lost.",
-                    () -> push(true));
-            }).width(400f).row();
+            t.button("Save setup", () -> {
+                config.save();
+                status = "Setup saved.";
+            }).width(460f).row();
         }).grow();
     }
 
     private void field(Table t, String label, String value, arc.func.Cons<String> setter){
         t.table(row -> {
-            row.add(label + ": ").width(160f).left();
+            row.add(label + ": ").width(150f).left();
             row.field(value, setter).width(300f);
         }).left().row();
-    }
-
-    private String defaultStatus(){
-        if(!config.configured()) return "Not configured yet. Fill in the fields above, then Save.";
-        if(config.lastCommit.isEmpty()) return "Configured, but this device has not synced yet.";
-        return "Last synced commit: " + config.lastCommit.substring(0, Math.min(8, config.lastCommit.length()));
     }
 
     private void setStatus(String text){
         Core.app.post(() -> status = text);
     }
 
-    private String pushModeLabel(){
-        if(Config.pushQuit.equals(config.pushMode)) return "when quitting";
-        if(Config.pushManual.equals(config.pushMode)) return "never (manual)";
-        return "after autosaves";
-    }
-
-    private String nextPushMode(){
-        if(Config.pushAutosave.equals(config.pushMode)) return Config.pushQuit;
-        if(Config.pushQuit.equals(config.pushMode)) return Config.pushManual;
-        return Config.pushAutosave;
-    }
-
     private boolean guard(){
         if(!config.configured()){
-            setStatus("Fill in the user, repository and token first.");
+            status = "Enter the access token first, then Save setup.";
             return false;
         }
 
-        if(mod.busy()){
-            setStatus("A sync is already running.");
+        if(busy){
+            status = "Still working...";
             return false;
         }
 
@@ -132,85 +93,161 @@ public class SyncDialog extends BaseDialog{
         return true;
     }
 
-    private void test(){
+    private void check(){
         if(!guard()) return;
-        setStatus("Contacting GitHub...");
+        busy = true;
+        status = "Checking...";
 
         Threads.daemon(() -> {
-            try{
-                String head = mod.core(uiTimeout).remoteHead();
-                setStatus(head.isEmpty()
-                    ? "Connected. The repository is empty, so the first push will fill it."
-                    : "Connected. Stored commit: " + head.substring(0, Math.min(8, head.length())));
-            }catch(Throwable t){
-                setStatus("Failed: " + Strings.getSimpleMessage(t));
+            SyncCore.Status s = mod.core().status();
+            last = s;
+            busy = false;
+
+            if(!s.reachable){
+                setStatus("Could not reach GitHub: " + s.error);
+                return;
             }
-        });
-    }
 
-    private void push(boolean force){
-        if(!guard()) return;
-        setStatus(force ? "Force pushing..." : "Pushing...");
+            if(s.empty){
+                setStatus("The repository is empty. Upload from whichever device is furthest ahead.");
+                return;
+            }
 
-        Threads.daemon(() -> {
-            SyncCore.Result r = mod.runPush(uiTimeout, force);
+            StringBuilder sb = new StringBuilder();
+            sb.append("Repository last written by ").append(s.device.isEmpty() ? "another device" : s.device).append(".\n");
 
-            if(r == null){
-                setStatus("Push failed. See the log for details.");
-            }else if(r.conflict){
-                setStatus("Push refused: " + r.message
-                    + (r.remoteDevice.isEmpty() ? "" : " (last push from " + r.remoteDevice + ")")
-                    + ". Pull first, or use Force push.");
-            }else if(!r.changed()){
-                setStatus("Already up to date; nothing to push.");
+            if(s.inSync()){
+                sb.append("This device matches it exactly - nothing to do.");
             }else{
-                setStatus("Pushed " + r.uploaded + " file(s)"
-                    + (r.deleted > 0 ? ", removed " + r.deleted : "") + ".");
-            }
-        });
-    }
-
-    private void pull(){
-        if(!guard()) return;
-
-        if(Vars.state != null && !Vars.state.isMenu()){
-            Vars.ui.showInfo("Leave the current game before pulling, so a live save is not replaced underneath you.");
-            return;
-        }
-
-        setStatus("Pulling...");
-
-        Threads.daemon(() -> {
-            //not live: the game has already read its settings, so a new settings.bin needs a restart
-            SyncCore.Result r = mod.runPull(uiTimeout, false);
-
-            if(r == null){
-                setStatus("Pull failed. See the log for details.");
-                return;
+                if(s.differing > 0) sb.append(s.differing).append(" file(s) differ. ");
+                if(s.localOnly > 0) sb.append(s.localOnly).append(" file(s) only here. ");
+                if(s.remoteOnly > 0) sb.append(s.remoteOnly).append(" file(s) only in the repository. ");
+                sb.append("\n\nUpload keeps this device's version; Download keeps the repository's.");
             }
 
-            if(!r.changed()){
-                setStatus("Already up to date; nothing to pull.");
-                return;
-            }
-
-            StringBuilder sb = new StringBuilder("Pulled " + r.downloaded + " file(s)");
-            if(r.deleted > 0) sb.append(", removed ").append(r.deleted);
-            if(!r.remoteDevice.isEmpty()) sb.append(" from ").append(r.remoteDevice);
-            sb.append(".");
-
-            if(!r.missingMods.isEmpty()){
-                sb.append(" Missing mods: ").append(r.missingMods.toString(", "));
+            if(s.neverSynced){
+                sb.append("\n\nThis device has never synced before.");
             }
 
             setStatus(sb.toString());
+        });
+    }
 
-            if(r.needsRestart){
-                Core.app.post(() -> Vars.ui.showConfirm("Restart needed",
-                    "Research and campaign progress were updated. Mindustry needs to restart to use them.\n\n"
-                    + "Restart now?",
-                    () -> Core.app.exit()));
+    private void upload(){
+        if(!guard()) return;
+        busy = true;
+        status = "Uploading...";
+
+        Threads.daemon(() -> {
+            SyncCore.Result r;
+
+            try{
+                r = mod.core().push(false);
+            }catch(Throwable t){
+                busy = false;
+                setStatus("Upload failed: " + t.getMessage());
+                return;
+            }
+
+            busy = false;
+
+            if(r.conflict){
+                //the repository moved since this device last synced - never overwrite without asking
+                String who = r.remoteDevice.isEmpty() ? "another device" : r.remoteDevice;
+                setStatus("Upload stopped: " + r.message + ".");
+
+                Core.app.post(() -> Vars.ui.showConfirm("Overwrite the repository?",
+                    "The repository holds changes from " + who + " that this device has never downloaded.\n\n"
+                    + "Uploading now replaces them with this device's version. They stay recoverable in the\n"
+                    + "repository's history, but this device will become the current state.\n\n"
+                    + "Continue?",
+                    this::forceUpload));
+                return;
+            }
+
+            report(r, "Uploaded");
+        });
+    }
+
+    private void forceUpload(){
+        busy = true;
+        status = "Uploading...";
+
+        Threads.daemon(() -> {
+            try{
+                SyncCore.Result r = mod.core().push(true);
+                busy = false;
+                report(r, "Uploaded");
+            }catch(Throwable t){
+                busy = false;
+                setStatus("Upload failed: " + t.getMessage());
             }
         });
+    }
+
+    private void download(){
+        if(!guard()) return;
+
+        if(Vars.state != null && !Vars.state.isMenu()){
+            Vars.ui.showInfo("Leave the current game first, so a save in progress is not replaced underneath you.");
+            return;
+        }
+
+        SyncCore.Status s = last;
+
+        if(s != null && (s.localOnly > 0 || s.differing > 0)){
+            Vars.ui.showConfirm("Replace this device's saves?",
+                "This device has " + (s.localOnly + s.differing) + " file(s) that differ from the repository.\n\n"
+                + "Downloading replaces them. A copy is kept in savesync-backup first.\n\n"
+                + "Continue?",
+                this::doDownload);
+            return;
+        }
+
+        doDownload();
+    }
+
+    private void doDownload(){
+        busy = true;
+        status = "Downloading...";
+
+        Threads.daemon(() -> {
+            try{
+                //never live: the game has already read its settings, so new research needs a restart
+                SyncCore.Result r = mod.core().pull(false);
+                busy = false;
+                report(r, "Downloaded");
+
+                if(r.needsRestart){
+                    Core.app.post(() -> Vars.ui.showConfirm("Restart to finish",
+                        "Research and campaign progress were updated. Mindustry has to restart to use them.\n\n"
+                        + "Restart now?",
+                        () -> Core.app.exit()));
+                }
+            }catch(Throwable t){
+                busy = false;
+                setStatus("Download failed: " + t.getMessage());
+            }
+        });
+    }
+
+    private void report(SyncCore.Result r, String verb){
+        if(!r.changed()){
+            setStatus("Already in sync - nothing needed to move.");
+            return;
+        }
+
+        StringBuilder sb = new StringBuilder(verb + " ");
+        sb.append(verb.equals("Uploaded") ? r.uploaded : r.downloaded).append(" file(s)");
+        if(r.deleted > 0) sb.append(", removed ").append(r.deleted);
+        sb.append(".");
+
+        if(!r.missingMods.isEmpty()){
+            sb.append("\n\nThese saves were made with mods that are not installed here:\n");
+            sb.append(r.missingMods.toString(", "));
+            sb.append("\n\nSaves using them may not load until you install them.");
+        }
+
+        setStatus(sb.toString());
     }
 }
