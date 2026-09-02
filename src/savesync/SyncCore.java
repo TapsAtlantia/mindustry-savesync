@@ -1,0 +1,363 @@
+package savesync;
+
+import arc.*;
+import arc.files.*;
+import arc.struct.*;
+import arc.util.*;
+import arc.util.serialization.*;
+import mindustry.*;
+import mindustry.core.*;
+import mindustry.mod.Mods.*;
+
+import java.io.*;
+import java.nio.charset.*;
+
+/** Push and pull, both built on the idea that the repository tree is the manifest. */
+public class SyncCore{
+    /** How many pre-pull backups to keep around. */
+    private static final int keepBackups = 5;
+
+    public final Config config;
+    private final GitHubApi api;
+
+    public SyncCore(Config config){
+        this.config = config;
+        this.api = new GitHubApi(config);
+    }
+
+    public static class Result{
+        public boolean conflict, settingsChanged, needsRestart;
+        public int uploaded, downloaded, deleted;
+        public String commit = "", remoteDevice = "", message = "";
+        public Seq<String> missingMods = new Seq<>();
+
+        public boolean changed(){
+            return uploaded + downloaded + deleted > 0;
+        }
+    }
+
+    private static class Remote{
+        String commit = "", tree = "";
+        final ObjectMap<String, String> files = new ObjectMap<>();
+    }
+
+    public void setTimeout(int ms){
+        api.timeout = ms;
+    }
+
+    /** Cheap check used at launch: has anything been pushed since this device last synced? */
+    public String remoteHead() throws IOException{
+        try{
+            return api.get("/git/ref/heads/" + config.branch).get("object").getString("sha", "");
+        }catch(GitHubApi.ApiException e){
+            if(e.code == 404) return "";
+            throw e;
+        }
+    }
+
+    private Remote fetchRemote() throws IOException{
+        Remote remote = new Remote();
+        remote.commit = remoteHead();
+        if(remote.commit.isEmpty()) return remote;
+
+        remote.tree = api.get("/git/commits/" + remote.commit).get("tree").getString("sha", "");
+        Jval tree = api.get("/git/trees/" + remote.tree + "?recursive=1");
+
+        if(tree.getBool("truncated", false)){
+            throw new IOException("repository tree is too large to read in one request");
+        }
+
+        for(Jval entry : tree.get("tree").asArray()){
+            if(!"blob".equals(entry.getString("type", ""))) continue;
+            remote.files.put(entry.getString("path", ""), entry.getString("sha", ""));
+        }
+
+        return remote;
+    }
+
+    // ---------------------------------------------------------------- push
+
+    public Result push(boolean force) throws IOException{
+        Result result = new Result();
+        Remote remote = fetchRemote();
+
+        //refuse to discard another device's work unless explicitly told to
+        if(!force && !remote.commit.isEmpty() && !remote.commit.equals(config.lastCommit)){
+            result.conflict = true;
+            result.commit = remote.commit;
+            result.remoteDevice = remoteDevice(remote);
+            result.message = config.lastCommit.isEmpty()
+                ? "this device has never synced, so pushing would discard what is already stored"
+                : "another device pushed since this one last synced";
+            return result;
+        }
+
+        ObjectMap<String, Fi> local = SyncFiles.local();
+        ObjectMap<String, String> hashes = new ObjectMap<>();
+        for(ObjectMap.Entry<String, Fi> e : local){
+            hashes.put(e.key, SyncFiles.hash(config, e.key, e.value));
+        }
+        config.saveCache();
+
+        Seq<Jval> entries = new Seq<>();
+
+        for(ObjectMap.Entry<String, String> e : hashes){
+            String remoteSha = remote.files.get(e.key);
+            if(remoteSha != null && remoteSha.equals(e.value)) continue;
+            entries.add(treeEntry(e.key, createBlob(local.get(e.key).readBytes())));
+            result.uploaded++;
+        }
+
+        for(ObjectMap.Entry<String, String> e : remote.files){
+            if(!SyncFiles.managed(e.key) || hashes.containsKey(e.key)) continue;
+            entries.add(treeEntry(e.key, null));
+            result.deleted++;
+        }
+
+        if(entries.isEmpty()){
+            result.commit = remote.commit;
+            if(!remote.commit.isEmpty()){
+                config.lastCommit = remote.commit;
+                config.save();
+            }
+            return result;
+        }
+
+        entries.add(treeEntry("meta.json", createBlob(meta().getBytes(StandardCharsets.UTF_8))));
+
+        Jval treeBody = Jval.newObject();
+        if(!remote.tree.isEmpty()) treeBody.put("base_tree", remote.tree);
+        Jval array = Jval.newArray();
+        for(Jval entry : entries) array.add(entry);
+        treeBody.put("tree", array);
+        String newTree = api.post("/git/trees", treeBody).getString("sha", "");
+
+        Jval commitBody = Jval.newObject();
+        commitBody.put("message", config.device + ": " + result.uploaded + " changed, " + result.deleted + " removed");
+        commitBody.put("tree", newTree);
+        Jval parents = Jval.newArray();
+        if(!remote.commit.isEmpty()) parents.add(Jval.valueOf(remote.commit));
+        commitBody.put("parents", parents);
+        String newCommit = api.post("/git/commits", commitBody).getString("sha", "");
+
+        if(remote.commit.isEmpty()){
+            Jval body = Jval.newObject();
+            body.put("ref", "refs/heads/" + config.branch);
+            body.put("sha", newCommit);
+            api.post("/git/refs", body);
+        }else{
+            Jval body = Jval.newObject();
+            body.put("sha", newCommit);
+            body.put("force", force);
+
+            try{
+                api.patch("/git/refs/heads/" + config.branch, body);
+            }catch(GitHubApi.ApiException e){
+                //422 is the fast-forward guard firing: someone pushed between our read and our write
+                if(e.code == 422){
+                    result.conflict = true;
+                    result.message = "another device pushed while this sync was in progress";
+                    return result;
+                }
+                throw e;
+            }
+        }
+
+        config.lastCommit = newCommit;
+        config.save();
+        result.commit = newCommit;
+        return result;
+    }
+
+    // ---------------------------------------------------------------- pull
+
+    /**
+     * @param live whether a freshly pulled settings.bin can be applied to the running game.
+     *             True only during launch, before the game has read its settings; at any other time
+     *             the in-memory copy would just overwrite the new file again on exit.
+     */
+    public Result pull(boolean live) throws IOException{
+        Result result = new Result();
+        Remote remote = fetchRemote();
+
+        if(remote.commit.isEmpty()){
+            result.message = "nothing stored in the repository yet";
+            return result;
+        }
+
+        result.commit = remote.commit;
+        result.remoteDevice = remoteDevice(remote);
+
+        ObjectMap<String, Fi> local = SyncFiles.local();
+        ObjectMap<String, String> hashes = new ObjectMap<>();
+        for(ObjectMap.Entry<String, Fi> e : local){
+            hashes.put(e.key, SyncFiles.hash(config, e.key, e.value));
+        }
+
+        Seq<String> write = new Seq<>(), remove = new Seq<>();
+
+        for(ObjectMap.Entry<String, String> e : remote.files){
+            if(!SyncFiles.managed(e.key)) continue;
+            String current = hashes.get(e.key);
+            if(current == null || !current.equals(e.value)) write.add(e.key);
+        }
+
+        for(ObjectMap.Entry<String, String> e : hashes){
+            if(!remote.files.containsKey(e.key)) remove.add(e.key);
+        }
+
+        if(write.isEmpty() && remove.isEmpty()){
+            config.lastCommit = remote.commit;
+            config.save();
+            return result;
+        }
+
+        result.settingsChanged = write.contains("settings.bin");
+
+        //stop the in-memory settings flushing over the file we are about to replace
+        if(result.settingsChanged) Core.settings.setAutosave(false);
+
+        backup();
+
+        for(String path : write){
+            byte[] data = api.blob(remote.files.get(path));
+            Fi target = Config.dir().child(path);
+            target.parent().mkdirs();
+            target.writeBytes(data, false);
+            config.cache.put(path, target.length() + ":" + target.lastModified() + ":" + SyncFiles.blobSha(data));
+            result.downloaded++;
+        }
+
+        for(String path : remove){
+            Config.dir().child(path).delete();
+            config.cache.remove(path);
+            result.deleted++;
+        }
+
+        if(result.settingsChanged){
+            if(live){
+                Core.settings.load();
+                Core.settings.setAutosave(true);
+            }else{
+                //autosave stays off deliberately, so the stale in-memory copy cannot win on exit
+                result.needsRestart = true;
+            }
+        }
+
+        //refreshing the slot list makes pulled saves appear without a restart
+        try{
+            if(Vars.control != null && Vars.control.saves != null) Vars.control.saves.load();
+        }catch(Throwable t){
+            Log.err("[savesync] could not refresh the save list", t);
+        }
+
+        result.missingMods = missingMods(remote);
+
+        config.lastCommit = remote.commit;
+        config.save();
+        config.saveCache();
+        return result;
+    }
+
+    // ---------------------------------------------------------------- helpers
+
+    private String createBlob(byte[] data) throws IOException{
+        Jval body = Jval.newObject();
+        body.put("content", new String(Base64Coder.encode(data)));
+        body.put("encoding", "base64");
+        return api.post("/git/blobs", body).getString("sha", "");
+    }
+
+    /** A null sha marks the path for deletion in the new tree. */
+    private static Jval treeEntry(String path, String sha){
+        Jval entry = Jval.newObject();
+        entry.put("path", path);
+        entry.put("mode", "100644");
+        entry.put("type", "blob");
+        entry.put("sha", sha);
+        return entry;
+    }
+
+    private Jval remoteMeta(Remote remote){
+        String sha = remote.files.get("meta.json");
+        if(sha == null) return null;
+
+        try{
+            return Jval.read(new String(api.blob(sha), StandardCharsets.UTF_8));
+        }catch(Throwable t){
+            return null;
+        }
+    }
+
+    private String remoteDevice(Remote remote){
+        Jval meta = remoteMeta(remote);
+        return meta == null ? "" : meta.getString("device", "");
+    }
+
+    /**
+     * Mods the incoming saves were made with that are not installed here. A warning only - mods are
+     * deliberately not synced, so this is how you find out which ones to install by hand.
+     */
+    private Seq<String> missingMods(Remote remote){
+        Seq<String> missing = new Seq<>();
+
+        try{
+            Jval meta = remoteMeta(remote);
+            if(meta == null || !meta.has("mods") || Vars.mods == null) return missing;
+
+            Seq<String> installed = new Seq<>();
+            for(LoadedMod mod : Vars.mods.list()) installed.add(mod.name);
+
+            for(Jval mod : meta.get("mods").asArray()){
+                String name = mod.asString();
+                if(!installed.contains(name)) missing.add(name);
+            }
+        }catch(Throwable t){
+            Log.err("[savesync] could not compare mod lists", t);
+        }
+
+        return missing;
+    }
+
+    private String meta(){
+        Jval m = Jval.newObject();
+        m.put("device", config.device);
+        m.put("time", System.currentTimeMillis());
+        m.put("build", Version.build + "." + Version.revision);
+
+        Jval mods = Jval.newArray();
+        try{
+            if(Vars.mods != null){
+                for(LoadedMod mod : Vars.mods.list()){
+                    if(!"savesync".equals(mod.name)) mods.add(Jval.valueOf(mod.name));
+                }
+            }
+        }catch(Throwable ignored){
+        }
+        m.put("mods", mods);
+
+        return m.toString(Jval.Jformat.formatted);
+    }
+
+    /** Copies the current save set aside before a pull overwrites it. Three megabytes well spent. */
+    private void backup(){
+        try{
+            Fi root = Config.dir().child("savesync-backup");
+            Fi dir = root.child(String.valueOf(System.currentTimeMillis()));
+
+            for(ObjectMap.Entry<String, Fi> e : SyncFiles.local()){
+                Fi target = dir.child(e.key);
+                target.parent().mkdirs();
+                target.writeBytes(e.value.readBytes(), false);
+            }
+
+            Fi[] all = root.list();
+            if(all.length > keepBackups){
+                Seq<Fi> sorted = Seq.with(all).sort(f -> (float)Strings.parseLong(f.name(), 0L));
+                for(int i = 0; i < sorted.size - keepBackups; i++) sorted.get(i).deleteDirectory();
+            }
+        }catch(Throwable t){
+            Log.err("[savesync] backup before pull failed", t);
+        }
+    }
+}
