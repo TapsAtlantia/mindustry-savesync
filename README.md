@@ -53,36 +53,27 @@ download tells you which of those mods are missing locally so you can install th
 
 ## Setup
 
-The mod ships pointing at the author's own private repository, which nobody else can reach. If
-you are setting this up for yourself, you need three things of your own.
+Each person uses their own **Username** (save bank) inside a shared private repository:
 
-1. **Your own private repository** to hold the saves. Any name; `mindustry-saves` is fine.
-2. **Your own fine-grained access token**, limited to that one repository, with
-   **Contents: Read and write**. Nothing else.
+1. **A private repository** to hold the saves (for example, `mindustry-saves` on a shared or burner GitHub account).
+2. **A fine-grained access token**, limited to that repository, with **Contents: Read and write**.
 3. In Mindustry: main menu -> **Sync** -> under *Setup*, set:
-   - **GitHub user** - your GitHub username
-   - **Repository** - the repository you just made
+   - **Username** - your save bank name, e.g. `taps` or `saul` (or press **pick** to choose an existing user in the repository)
    - **Access token** - the token
+   - **Repo owner** - the GitHub username that owns the repository
+   - **Repository** - the repository name (you can also paste `owner/repo`)
    - **Device name** - anything that tells your devices apart, e.g. `phone-1`
 
    Then **Save setup**.
 
-4. On whichever device is furthest ahead, press **Upload**. On every other device, **Download**.
+4. On whichever device is furthest ahead for that user, press **Upload**. On every other device for that user, **Download**.
 
-Repeat steps 3 and 4 on each device, using the same repository and token but a different device
-name.
+### Multiple users & family sharing
 
-### Sharing
+Every username gets its own isolated branch (`users/<username>`) and commit history inside the same repository. Entering `taps` gives `taps` a private save bank across all of their devices, and entering `saul` gives `saul` a completely separate save bank across all of theirs.
 
-Do not point two people at the same repository unless you actually want one shared save. Each
-sync replaces the stored state, so two people using one repository would keep overwriting each
-other. One private repository per person.
+If two people share the same device, SaveSync tracks which user last synced local files and warns before accidentally uploading one person's local saves into another person's save bank.
 
-Anyone holding the token can read and replace the saves in that repository, so treat it like a
-password and do not share it.
-
-If you install this without changing the user and repository fields, syncing simply fails with a
-permission error - the defaults point somewhere your token cannot reach, so there is nothing to
-break.
+Anyone holding the token can read and write all users' save banks in that repository, so only share the token with people you trust.
 
 All devices should be on the same Mindustry build; save files are version-sensitive.

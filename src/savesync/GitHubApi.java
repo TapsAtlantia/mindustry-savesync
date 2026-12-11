@@ -5,6 +5,7 @@ import arc.util.Http.*;
 import arc.util.serialization.*;
 
 import java.io.*;
+import java.net.*;
 import java.nio.charset.*;
 
 /**
@@ -59,6 +60,20 @@ public class GitHubApi{
         return json(send(base(HttpMethod.POST, repoUrl(suffix))
             .header("Content-Type", "application/json")
             .content(body.toString(Jval.Jformat.plain))));
+    }
+
+    public Jval put(String suffix, Jval body) throws IOException{
+        return json(send(base(HttpMethod.PUT, repoUrl(suffix))
+            .header("Content-Type", "application/json")
+            .content(body.toString(Jval.Jformat.plain))));
+    }
+
+    public static String encode(String value){
+        try{
+            return URLEncoder.encode(value, "UTF-8");
+        }catch(UnsupportedEncodingException e){
+            return value;
+        }
     }
 
     /** PATCH, tunnelled through POST - see the class comment. */

@@ -2,8 +2,8 @@ displayName: "SaveSync"
 name: "savesync"
 author: "TapsAtlantia"
 main: "savesync.SaveSyncMod"
-description: "Syncs Mindustry campaign saves, research and schematics between desktop and Android devices through a private GitHub repository."
-version: "1.5"
+description: "Syncs Mindustry campaign saves, research and schematics between desktop and Android devices with per-user save banks in a shared GitHub repository."
+version: "1.6"
 minGameVersion: 158
 java: true
 hidden: false

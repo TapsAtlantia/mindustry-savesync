@@ -52,8 +52,8 @@ public class SyncCore{
 
     /** A read-only comparison of this device against the repository. Changes nothing. */
     public static class Status{
-        public boolean reachable, empty, neverSynced, remoteMoved;
-        public String commit = "", device = "", error = "";
+        public boolean reachable, empty, neverSynced, remoteMoved, switchedUser;
+        public String commit = "", device = "", activeUser = "", error = "";
         public int differing, localOnly, remoteOnly;
 
         public boolean inSync(){
@@ -74,8 +74,10 @@ public class SyncCore{
             s.reachable = true;
             s.commit = remote.commit;
             s.empty = remote.commit.isEmpty();
-            s.neverSynced = config.lastCommit.isEmpty();
-            s.remoteMoved = !s.empty && !remote.commit.equals(config.lastCommit);
+            s.neverSynced = config.lastCommit().isEmpty();
+            s.switchedUser = config.switchedUser();
+            s.activeUser = config.activeUserLabel();
+            s.remoteMoved = !s.empty && !remote.commit.equals(config.lastCommit());
             if(!s.empty) s.device = remoteDevice(remote);
 
             ObjectMap<String, Fi> local = SyncFiles.local();
@@ -107,12 +109,38 @@ public class SyncCore{
 
     /** Cheap check used at launch: has anything been pushed since this device last synced? */
     public String remoteHead() throws IOException{
+        String branch = config.branch();
+        if(branch.isEmpty()) return "";
         try{
-            return api.get("/git/ref/heads/" + config.branch).get("object").getString("sha", "");
+            return api.get("/git/ref/heads/" + branch).get("object").getString("sha", "");
         }catch(GitHubApi.ApiException e){
-            if(e.code == 404) return "";
+            if(e.code == 404 || e.code == 409) return "";
             throw e;
         }
+    }
+
+    /** Lists all user save banks currently stored in the repository. */
+    public Seq<String> listUsers() throws IOException{
+        Seq<String> users = new Seq<>();
+        Jval refs;
+        try{
+            refs = api.get("/git/matching-refs/heads/users/");
+        }catch(GitHubApi.ApiException e){
+            if(e.code == 404 || e.code == 409) return users;
+            throw e;
+        }
+
+        if(!refs.isArray()) return users;
+        String prefix = "refs/heads/users/";
+        for(Jval entry : refs.asArray()){
+            String ref = entry.getString("ref", "");
+            if(ref.startsWith(prefix)){
+                String name = ref.substring(prefix.length());
+                if(!name.isEmpty()) users.add(name);
+            }
+        }
+        users.sort();
+        return users;
     }
 
     /** One earlier sync, as shown in the history list. */
@@ -123,7 +151,16 @@ public class SyncCore{
     /** The most recent syncs, newest first, so an earlier state can be restored. */
     public Seq<Commit> history(int limit) throws IOException{
         Seq<Commit> out = new Seq<>();
-        Jval list = api.get("/commits?sha=" + config.branch + "&per_page=" + limit);
+        String branch = config.branch();
+        if(branch.isEmpty()) return out;
+
+        Jval list;
+        try{
+            list = api.get("/commits?sha=" + GitHubApi.encode(branch) + "&per_page=" + limit);
+        }catch(GitHubApi.ApiException e){
+            if(e.code == 404 || e.code == 409) return out;
+            throw e;
+        }
 
         for(Jval entry : list.asArray()){
             Commit commit = new Commit();
@@ -204,15 +241,26 @@ public class SyncCore{
         Result result = new Result();
         Remote remote = fetchRemote();
 
-        //refuse to discard another device's work unless explicitly told to
-        if(!force && !remote.commit.isEmpty() && !remote.commit.equals(config.lastCommit)){
-            result.conflict = true;
-            result.commit = remote.commit;
-            result.remoteDevice = remoteDevice(remote);
-            result.message = config.lastCommit.isEmpty()
-                ? "this device has never synced, so pushing would discard what is already stored"
-                : "another device pushed since this one last synced";
-            return result;
+        //refuse to discard another device's or another user's work unless explicitly told to
+        if(!force && !remote.commit.isEmpty()){
+            if(config.switchedUser()){
+                result.conflict = true;
+                result.commit = remote.commit;
+                result.remoteDevice = remoteDevice(remote);
+                result.message = "local saves on this device were last synced as '" + config.activeUserLabel()
+                    + "', so pushing as '" + config.user + "' would overwrite '" + config.user + "'s saved data";
+                return result;
+            }
+
+            if(!remote.commit.equals(config.lastCommit())){
+                result.conflict = true;
+                result.commit = remote.commit;
+                result.remoteDevice = remoteDevice(remote);
+                result.message = config.lastCommit().isEmpty()
+                    ? "this device has never synced as '" + config.user + "', so pushing would discard what is already stored"
+                    : "another device pushed since this one last synced";
+                return result;
+            }
         }
 
         ObjectMap<String, Fi> local = SyncFiles.local();
@@ -246,7 +294,8 @@ public class SyncCore{
         if(entries.isEmpty() && !metaMissing){
             result.commit = remote.commit;
             if(!remote.commit.isEmpty()){
-                config.lastCommit = remote.commit;
+                config.setLastCommit(remote.commit);
+                config.activeSyncKey = config.syncKey();
                 config.save();
             }
             return result;
@@ -262,16 +311,17 @@ public class SyncCore{
         String newTree = api.post("/git/trees", treeBody).getString("sha", "");
 
         Jval commitBody = Jval.newObject();
-        commitBody.put("message", config.device + ": " + result.uploaded + " changed, " + result.deleted + " removed");
+        commitBody.put("message", config.device + " (" + config.user + "): " + result.uploaded + " changed, " + result.deleted + " removed");
         commitBody.put("tree", newTree);
         Jval parents = Jval.newArray();
         if(!remote.commit.isEmpty()) parents.add(Jval.valueOf(remote.commit));
         commitBody.put("parents", parents);
         String newCommit = api.post("/git/commits", commitBody).getString("sha", "");
 
+        String branch = config.branch();
         if(remote.commit.isEmpty()){
             Jval body = Jval.newObject();
-            body.put("ref", "refs/heads/" + config.branch);
+            body.put("ref", "refs/heads/" + branch);
             body.put("sha", newCommit);
             api.post("/git/refs", body);
         }else{
@@ -280,7 +330,7 @@ public class SyncCore{
             body.put("force", force);
 
             try{
-                api.patch("/git/refs/heads/" + config.branch, body);
+                api.patch("/git/refs/heads/" + branch, body);
             }catch(GitHubApi.ApiException e){
                 //422 is the fast-forward guard firing: someone pushed between our read and our write
                 if(e.code == 422){
@@ -292,7 +342,8 @@ public class SyncCore{
             }
         }
 
-        config.lastCommit = newCommit;
+        config.setLastCommit(newCommit);
+        config.activeSyncKey = config.syncKey();
         config.save();
         result.commit = newCommit;
         return result;
@@ -315,7 +366,7 @@ public class SyncCore{
         Remote remote = fetchRemote(commit);
 
         if(remote.commit.isEmpty()){
-            result.message = "nothing stored in the repository yet";
+            result.message = "no saved data for user '" + config.user + "' yet";
             return result;
         }
 
@@ -341,7 +392,8 @@ public class SyncCore{
         }
 
         if(write.isEmpty() && remove.isEmpty()){
-            config.lastCommit = remote.commit;
+            config.setLastCommit(remote.commit);
+            config.activeSyncKey = config.syncKey();
             config.save();
             return result;
         }
@@ -387,7 +439,8 @@ public class SyncCore{
 
         result.missingMods = missingMods(remote);
 
-        config.lastCommit = remote.commit;
+        config.setLastCommit(remote.commit);
+        config.activeSyncKey = config.syncKey();
         config.save();
         config.saveCache();
         return result;
@@ -432,7 +485,24 @@ public class SyncCore{
         Jval body = Jval.newObject();
         body.put("content", new String(Base64Coder.encode(data)));
         body.put("encoding", "base64");
-        return api.post("/git/blobs", body).getString("sha", "");
+        try{
+            return api.post("/git/blobs", body).getString("sha", "");
+        }catch(GitHubApi.ApiException e){
+            //brand-new empty GitHub repos (0 commits) reject Git Data API calls with 409 until
+            //one initial commit exists via the Contents API
+            if(e.code == 409){
+                bootstrapEmptyRepo();
+                return api.post("/git/blobs", body).getString("sha", "");
+            }
+            throw e;
+        }
+    }
+
+    private void bootstrapEmptyRepo() throws IOException{
+        Jval body = Jval.newObject();
+        body.put("message", "Initialize SaveSync repository");
+        body.put("content", new String(Base64Coder.encode("SaveSync repository\n".getBytes(StandardCharsets.UTF_8))));
+        api.put("/contents/README.md", body);
     }
 
     /** A null sha marks the path for deletion in the new tree. */
@@ -488,6 +558,7 @@ public class SyncCore{
 
     private String meta(){
         Jval m = Jval.newObject();
+        m.put("user", config.user);
         m.put("device", config.device);
         m.put("time", System.currentTimeMillis());
         m.put("build", Version.build + "." + Version.revision);
